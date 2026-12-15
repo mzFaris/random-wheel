@@ -1,6 +1,6 @@
 use std::env;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -19,18 +19,34 @@ fn random_index(line_count: usize) -> io::Result<usize> {
     }
 }
 
-fn print_random_line(path: &Path) -> Result<(), String> {
-    let contents = fs::read_to_string(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let lines: Vec<_> = contents.lines().collect();
-    if lines.is_empty() {
-        return Err(format!("{} has no lines", path.display()));
+fn print_random_line(path: &Path) -> io::Result<()> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut line_count = 0;
+    while reader.skip_until(b'\n')? != 0 {
+        line_count += 1;
+    }
+    if line_count == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file has no lines",
+        ));
     }
 
-    let index = random_index(lines.len())
-        .map_err(|error| format!("could not choose a random line: {error}"))?;
-    writeln!(io::stdout().lock(), "{}", lines[index])
-        .map_err(|error| format!("could not write the selected line: {error}"))
+    let index = random_index(line_count)?;
+    reader.rewind()?;
+    for _ in 0..index {
+        if reader.skip_until(b'\n')? == 0 {
+            break;
+        }
+    }
+
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let line = line
+        .lines()
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "selected line is missing"))?;
+    writeln!(io::stdout().lock(), "{line}")
 }
 
 fn main() -> ExitCode {
@@ -43,10 +59,11 @@ fn main() -> ExitCode {
         }
     };
 
-    match print_random_line(Path::new(&path)) {
+    let path = Path::new(&path);
+    match print_random_line(path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("random-wheel: {error}");
+            eprintln!("random-wheel: {}: {error}", path.display());
             ExitCode::FAILURE
         }
     }
